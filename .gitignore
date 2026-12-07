@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+*.log
+.DS_Store
+.env*.local
+.vercel
+coverage
+*.tsbuildinfo
+next-env.d.ts
+
+# generated from node_modules at dev/build time
+/public/vendor

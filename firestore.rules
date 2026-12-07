@@ -1,0 +1,91 @@
+rules_version = '2';
+
+// Every document lives under users/{uid}. Only the signed-in (anonymous) owner can touch it.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function ownsIncoming(uid) {
+      return request.resource.data.ownerUid == uid;
+    }
+
+    function validCacheEntry(uid) {
+      let d = request.resource.data;
+      return ownsIncoming(uid)
+        && d.keys().hasOnly([
+          'ownerUid', 'originalQuery', 'normalizedQuery', 'response', 'embedding', 'embeddingModelId',
+          'modelId', 'modelTier', 'backend', 'inputTokens', 'outputTokens', 'createdAt', 'expiresAt',
+          'hitCount', 'lastAccessedAt'
+        ])
+        && d.originalQuery is string && d.originalQuery.size() > 0 && d.originalQuery.size() <= 1000
+        && d.normalizedQuery is string && d.normalizedQuery.size() <= 1000
+        && d.response is string && d.response.size() > 0 && d.response.size() <= 12000
+        && d.embedding is list && d.embedding.size() > 0 && d.embedding.size() <= 1024
+        && d.modelId is string && d.modelId.size() <= 200
+        && d.modelTier in ['small', 'large']
+        && d.backend in ['webgpu', 'wasm']
+        && d.createdAt is int && d.expiresAt is int && d.expiresAt > d.createdAt
+        && d.hitCount is int && d.hitCount >= 0;
+    }
+
+    function validRequestLog(uid) {
+      let d = request.resource.data;
+      return ownsIncoming(uid)
+        && d.query is string && d.query.size() > 0 && d.query.size() <= 1000
+        && d.cacheStatus in ['hit-exact', 'hit-semantic', 'miss', 'bypass']
+        && d.createdAt is int
+        && d.totalLatencyMs is number && d.totalLatencyMs >= 0
+        && d.estimatedCost is number && d.estimatedCost >= 0
+        && d.actualApiCost == 0
+        && d.size() <= 40;
+    }
+
+    function validSettings(uid) {
+      let d = request.resource.data;
+      return ownsIncoming(uid)
+        && d.similarityThreshold is number && d.similarityThreshold >= 0.5 && d.similarityThreshold < 1
+        && d.complexityThreshold is number && d.complexityThreshold >= 0 && d.complexityThreshold <= 100
+        && d.cacheTtlMinutes is number && d.cacheTtlMinutes >= 1
+        && d.size() <= 20;
+    }
+
+    match /users/{uid} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'lastSeenAt', 'preferences'])
+        && request.resource.data.uid == uid;
+
+      match /cacheEntries/{entryId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && validCacheEntry(uid);
+        // Hits may only bump the counters; the cached answer itself is immutable.
+        allow update: if isOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hitCount', 'lastAccessedAt'])
+          && request.resource.data.hitCount is int
+          && request.resource.data.hitCount >= resource.data.hitCount;
+      }
+
+      match /requestLogs/{logId} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && validRequestLog(uid);
+        allow update: if false;
+      }
+
+      match /userSettings/{settingsId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && settingsId == 'default' && validSettings(uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
